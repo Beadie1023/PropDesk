@@ -64,3 +64,16 @@ volatility + regime (-0.1) + ADX (>20) filters, 200 EMA and 200 SMA trade filter
 - The AI read adjusts its 24h / 5-day / 48h windows to the timeframe.
 - The backend poller reads `SIGNAL_INTERVAL` (`30min` default, or `1h`) from the server environment. It cannot see the browser toggle, so keep the two in step by hand.
 - Tests: `npm test` (33 tests).
+
+## Script-fidelity check (added after reading the published Lorentzian source)
+
+Reading `Lorentzian Classification v2.0` line by line against `src/lib/lorentzian.ts` found these differences.
+Features, the regime filter and the kernel come from helper libraries that were not in the paste, so those are still unverified.
+
+1. **Training labels.** The script labels each bar `short` if price ROSE over the previous 4 bars (and `long` if it fell), and stores that against the same bar's features. PropDesk labels each bar with the direction of the NEXT 4 bars. These are different algorithms. Option: `labelMode: 'script'` (default stays `'forward'`).
+2. **Entries.** The script enters only on the bar where its stored signal flips, and only if EMA/SMA/kernel agree on that bar; a blocked flip is lost. The old backtest also entered when the filters came into line later. `computeLorentzianSeries` now returns `entry` for the script's rule.
+3. **Filter defaults.** In the script the ADX, EMA and SMA filters are OFF by default; PropDesk's `TV_SETTINGS` turns them on. The chart title bar shows the periods but not the tick boxes. Check Settings > Filters. `SCRIPT_DEFAULT_FILTERS` is the script's own default.
+4. **Trade stats table.** The script's own win rate is a calibration display. By its own tooltips it assumes discretionary mid-bar entries unless "Use Worst Case Estimates" is on, and it is not a replacement for backtesting.
+5. **Training window.** With "Include Full History" off, the script's loop bounds depend on how many bars the chart has loaded (my reading of the code, not verified on TradingView), so the same settings can give different signals on different charts.
+
+`npm run backtest` now also reports D (script labels + flip entries, this app's filter toggles) and E (script labels + flip entries, script default filters). Re-run it on real, same-feed data before changing the default.

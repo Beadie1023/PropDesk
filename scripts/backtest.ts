@@ -10,7 +10,7 @@
 // Headline config, chosen before looking at results: k=1.5, rr=2 (your 1:2 minimum), cost=3 pips.
 import { readFileSync } from 'node:fs';
 import type { Candle } from '../src/lib/marketData';
-import { computeLorentzianSeries } from '../src/lib/lorentzian';
+import { SCRIPT_DEFAULT_FILTERS, computeLorentzianSeries } from '../src/lib/lorentzian';
 
 const PIP = 0.0001;
 const MAX_BARS = 96;
@@ -213,8 +213,22 @@ function run(label: string, raw: Candle[]) {
   const off = ser.startIndex;
   const tv = ser.points.map((p) => p.direction);
   const rawDir = ser.points.map((p) => p.rawDirection);
+  // D / E: the published script's own rules (labels from the PAST 4 bars, inverted; entry only on
+  // the bar where the signal flips). D keeps this app's filter toggles, E uses the script's defaults
+  // (ADX/EMA/SMA filters off). Check your chart's Settings > Filters to see which is yours.
+  const entryEvents = (ser2: NonNullable<ReturnType<typeof computeLorentzianSeries>>): Int8Array => {
+    const sig = new Int8Array(c.length);
+    ser2.points.forEach((p, i) => {
+      if (p.entry !== 'neutral') sig[ser2.startIndex + i] = p.entry === 'bullish' ? 1 : -1;
+    });
+    return sig;
+  };
+  const serD = computeLorentzianSeries(c, { labelMode: 'script' });
+  const serE = computeLorentzianSeries(c, { labelMode: 'script', ...SCRIPT_DEFAULT_FILTERS });
   const sets: Record<string, Int8Array> = {
     'A. Lorentzian, TradingView filters (EMA/SMA/kernel)': eventsFrom(tv, off, c.length),
+    ...(serD ? { 'D. Script labels + flip entries, app filter toggles': entryEvents(serD) } : {}),
+    ...(serE ? { 'E. Script labels + flip entries, script default filters': entryEvents(serE) } : {}),
     'B. Lorentzian raw (no EMA/SMA/kernel filters)': eventsFrom(rawDir, off, c.length),
     'C. A inverted (fade it)': eventsFrom(tv, off, c.length, true),
   };

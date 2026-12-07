@@ -1,4 +1,3 @@
-// AUTO-GENERATED from src/lib/lorentzian.ts - do not edit by hand. Regenerate with: npm run sync:lorentzian
 const TV_SETTINGS = {
   neighbors: 8,
   maxBarsBack: 2e3,
@@ -15,8 +14,21 @@ const TV_SETTINGS = {
   useKernelFilter: true,
   kernelLookback: 8,
   kernelRelativeWeighting: 8,
-  replayBars: 60
+  replayBars: 60,
+  labelMode: "forward"
 };
+const SCRIPT_DEFAULT_FILTERS = {
+  useAdxFilter: false,
+  useEmaFilter: false,
+  useSmaFilter: false
+};
+function trainingLabel(closes, i, mode, lookahead = 4) {
+  if (mode === "script") {
+    if (i < 4) return 0;
+    return closes[i - 4] < closes[i] ? -1 : closes[i - 4] > closes[i] ? 1 : 0;
+  }
+  return i + lookahead < closes.length ? Math.sign(closes[i + lookahead] - closes[i]) : 0;
+}
 const LORENTZIAN_MIN_CANDLES = 300;
 function ema(values, period) {
   const out = new Array(values.length).fill(NaN);
@@ -198,7 +210,7 @@ function prepare(input, overrides) {
   const valid = feats.map((f) => f.every((v) => !Number.isNaN(v)));
   const firstValid = valid.findIndex(Boolean);
   if (firstValid < 0 || n - firstValid < 120) return null;
-  const labels = closes.map((x, i) => i + s.lookahead < n ? Math.sign(closes[i + s.lookahead] - x) : 0);
+  const labels = closes.map((_, i) => trainingLabel(closes, i, s.labelMode, s.lookahead));
   const tr = trueRange(c);
   const atr10 = rma(tr, 10);
   const adx14 = adx(c, 14);
@@ -213,7 +225,7 @@ function prepare(input, overrides) {
   };
   const classify = (b) => {
     const start = Math.max(firstValid, b - s.maxBarsBack + 1);
-    const end = b - s.lookahead;
+    const end = s.labelMode === "script" ? b : b - s.lookahead;
     let lastDistance = -1;
     const dists = [];
     const preds = [];
@@ -287,19 +299,23 @@ function computeLorentzianSeries(input, overrides = {}) {
   const points = [];
   let state = 0;
   for (let b = startIndex; b < n; b++) {
+    const prevState = state;
     const { prediction } = classify(b);
     const pass = filtersPass(b);
     if (prediction > 0 && pass) state = 1;
     else if (prediction < 0 && pass) state = -1;
     const rawDirection = directionOf(state);
     const blocked = tradeFilters(b, rawDirection).length > 0;
-    points.push({ time: c[b].time, rawDirection, direction: blocked ? "neutral" : rawDirection });
+    const entry = state !== prevState && state !== 0 && !blocked ? rawDirection : "neutral";
+    points.push({ time: c[b].time, rawDirection, direction: blocked ? "neutral" : rawDirection, entry });
   }
   return { candles: c, startIndex, points };
 }
 export {
   LORENTZIAN_MIN_CANDLES,
+  SCRIPT_DEFAULT_FILTERS,
   TV_SETTINGS,
   computeLorentzian,
-  computeLorentzianSeries
+  computeLorentzianSeries,
+  trainingLabel
 };

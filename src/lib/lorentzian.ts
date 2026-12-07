@@ -52,6 +52,16 @@ export type LorentzianSettings = {
   kernelRelativeWeighting: number;
   /** How many of the most recent bars to replay so the signal "state" carries forward. */
   replayBars: number;
+  /**
+   * How training labels are built.
+   *  - 'forward' (default, original PropDesk behaviour): label = direction price moved over the
+   *    NEXT `lookahead` bars; a neighbour is only usable once that outcome is known.
+   *  - 'script': what the published TradingView script's code literally does: at each bar the
+   *    label is the OPPOSITE of the move over the PREVIOUS 4 bars (price up over the last 4 bars
+   *    => 'short'), stored against that same bar's features, usable immediately.
+   * Not verified against a live TradingView chart. Compare both in `npm run backtest`.
+   */
+  labelMode: 'forward' | 'script';
 };
 
 export const TV_SETTINGS: LorentzianSettings = {
@@ -71,7 +81,29 @@ export const TV_SETTINGS: LorentzianSettings = {
   kernelLookback: 8,
   kernelRelativeWeighting: 8,
   replayBars: 60,
+  labelMode: 'forward',
 };
+
+/**
+ * The published script's own defaults for the optional filters: ADX, EMA and SMA filters are
+ * OFF unless you tick them. Your chart's title bar shows the periods (200/200, ADX 20) but not
+ * whether the boxes are ticked, so check the indicator's Settings > Filters.
+ */
+export const SCRIPT_DEFAULT_FILTERS: Partial<LorentzianSettings> = {
+  useAdxFilter: false,
+  useEmaFilter: false,
+  useSmaFilter: false,
+};
+
+/** Training label for bar `i`. Exported for tests. */
+export function trainingLabel(closes: number[], i: number, mode: 'forward' | 'script', lookahead = 4): number {
+  if (mode === 'script') {
+    if (i < 4) return 0;
+    // src[4] < src[0] ? short : src[4] > src[0] ? long : neutral
+    return closes[i - 4] < closes[i] ? -1 : closes[i - 4] > closes[i] ? 1 : 0;
+  }
+  return i + lookahead < closes.length ? Math.sign(closes[i + lookahead] - closes[i]) : 0;
+}
 
 /** Needs the 200-bar averages plus some warm-up and training history. */
 export const LORENTZIAN_MIN_CANDLES = 300;
@@ -305,7 +337,7 @@ function prepare(input: Candle[], overrides: Partial<LorentzianSettings>): Prepa
   if (firstValid < 0 || n - firstValid < 120) return null;
 
   // --- training labels: where was price `lookahead` bars after each bar? ---
-  const labels = closes.map((x, i) => (i + s.lookahead < n ? Math.sign(closes[i + s.lookahead] - x) : 0));
+  const labels = closes.map((_, i) => trainingLabel(closes, i, s.labelMode, s.lookahead));
 
   // --- filters (all causal: each bar only uses data up to that bar) ---
   const tr = trueRange(c);
@@ -325,7 +357,8 @@ function prepare(input: Candle[], overrides: Partial<LorentzianSettings>): Prepa
   // --- approximate nearest-neighbour search (chronological, as in the original) ---
   const classify = (b: number): { prediction: number; votes: number[] } => {
     const start = Math.max(firstValid, b - s.maxBarsBack + 1);
-    const end = b - s.lookahead; // the label must be known by bar b
+    // 'forward' labels need the future outcome to be known by bar b; 'script' labels are known at once.
+    const end = s.labelMode === 'script' ? b : b - s.lookahead;
     let lastDistance = -1;
     const dists: number[] = [];
     const preds: number[] = [];
@@ -410,6 +443,12 @@ export type LorentzianSeriesPoint = {
   time: number;
   direction: LorentzianDirection;
   rawDirection: LorentzianDirection;
+  /**
+   * The script's actual entry event: fires ONLY on the bar where the stored signal flips, and
+   * only if the EMA/SMA/kernel filters agree on that same bar ('neutral' = no entry). A flip that
+   * is blocked is lost; it does not fire later when the filters come into line.
+   */
+  entry: LorentzianDirection;
 };
 
 /**
@@ -429,13 +468,15 @@ export function computeLorentzianSeries(
   const points: LorentzianSeriesPoint[] = [];
   let state = 0;
   for (let b = startIndex; b < n; b++) {
+    const prevState = state;
     const { prediction } = classify(b);
     const pass = filtersPass(b);
     if (prediction > 0 && pass) state = 1;
     else if (prediction < 0 && pass) state = -1;
     const rawDirection = directionOf(state);
     const blocked = tradeFilters(b, rawDirection).length > 0;
-    points.push({ time: c[b].time, rawDirection, direction: blocked ? 'neutral' : rawDirection });
+    const entry: LorentzianDirection = state !== prevState && state !== 0 && !blocked ? rawDirection : 'neutral';
+    points.push({ time: c[b].time, rawDirection, direction: blocked ? 'neutral' : rawDirection, entry });
   }
   return { candles: c, startIndex, points };
 }
